@@ -4,6 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="manifest" href="manifest.json">
+<script>
+(()=>{if(window.crossOriginIsolated||!('serviceWorker' in navigator))return;
+const ulang=()=>{if(!sessionStorage.coi){sessionStorage.coi=1;location.reload()}};
+navigator.serviceWorker.register('coi-serviceworker.js').then(r=>{
+  if(r.active&&!navigator.serviceWorker.controller)return ulang();
+  r.addEventListener('updatefound',()=>{const w=r.installing;w&&w.addEventListener('statechange',()=>{if(w.state==='activated')ulang()})});
+}).catch(()=>{});})();
+</script>
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <meta name="theme-color" content="#0b1437">
@@ -109,6 +117,7 @@ label input{margin-top:6px}
 </div>
 <label>🎶 Tambah lagu (opsional)<input id="music" type="file" accept="audio/*"></label>
 <div class="cari">
+<select id="src" aria-label="Sumber lagu online"><option value="full">Lagu penuh (Audius, bisa pilih bait bebas)</option><option value="itunes">Populer (iTunes, cuplikan 30 detik)</option></select>
 <input id="q" type="search" placeholder="🔎 Atau cari lagu online (judul / artis)" aria-label="Cari lagu online">
 <button id="cari" type="button">🔎 Cari lagu</button>
 <p id="qmsg" class="sub"></p>
@@ -119,6 +128,11 @@ label input{margin-top:6px}
 <div class="dual"><div id="mfill"></div>
 <input id="mstart" type="range" min="0" step="0.1" value="0" aria-label="Awal lagu">
 <input id="mend" type="range" min="0" step="0.1" value="0" aria-label="Akhir lagu"></div>
+<div class="dual2" style="display:flex;gap:8px;margin:8px 0">
+<label style="flex:1">Mulai (m:ss)<input id="mst" type="text" inputmode="numeric" value="0:00" aria-label="Mulai lagu"></label>
+<label style="flex:1">Durasi (detik)<input id="mdur" type="number" min="1" step="0.5" aria-label="Durasi lagu"></label>
+</div>
+<button id="mvid" type="button">⏱ Samakan durasi dengan video</button>
 <button id="mplay" type="button">▶ Dengarkan potongan lagu</button>
 <audio id="aud" preload="auto"></audio>
 </div>
@@ -164,10 +178,15 @@ const RES_AUTO=d=>DEST[d].cap>=1080&&d!=='web'?'1080':'720';
 const PRESET={fast:'veryfast',good:'fast',max:'medium'};
 const LIB='https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd/';
 const CORE='https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd/';
+const CORE_MT='https://cdn.jsdelivr.net/npm/@ffmpeg/core-mt@0.12.6/dist/umd/';
+let mt=false;
+const THR=Math.max(2,Math.min(8,navigator.hardwareConcurrency||4));
 const dpr=window.devicePixelRatio||1;
 const sides=[Math.round(screen.width*dpr),Math.round(screen.height*dpr)].sort((a,b)=>a-b);
 $('scr').textContent=`Sesuai layar HP (${sides[0]}×${sides[1]})`;
-let file,meta,ff,outUrl,label='',outDur=1;
+let file,meta,ff,ffP,outUrl,label='',outDur=1;
+const siap=()=>ff?Promise.resolve(ff):(ffP=ffP||loadFF().then(f=>{ff=f;if($('bar').hidden){meta?check():say('')}return f}).catch(e=>{ffP=null;throw e}));
+setTimeout(()=>siap().catch(()=>{}),800);
 const say=t=>$('msg').textContent=t;
 
 function check(){
@@ -208,7 +227,22 @@ function gambar_lagu(){
   const a=+$('mstart').value,b=+$('mend').value,d=aud.duration||1;
   $('mfill').style.left=a/d*100+'%';$('mfill').style.width=Math.max(0,b-a)/d*100+'%';
   $('mtime').textContent=`🎶 ${jam(a)} — ${jam(b)} dari ${jam(d)}`;
+  if(document.activeElement!==$('mst'))$('mst').value=jam(a);
+  if(document.activeElement!==$('mdur'))$('mdur').value=(b-a).toFixed(1);
 }
+function manual(){
+  if(!isFinite(aud.duration))return;
+  const m=$('mst').value.trim().split(':').map(Number);
+  let a=m.length>1?(m[0]||0)*60+(m[1]||0):(m[0]||0),dur=+$('mdur').value||1;
+  a=Math.min(Math.max(0,a),Math.max(0,aud.duration-0.6));
+  const b=Math.min(aud.duration,a+Math.max(0.6,dur));
+  $('mstart').value=a;$('mend').value=b;aud.pause();aud.currentTime=a;gambar_lagu();
+}
+$('mst').onchange=$('mdur').onchange=manual;
+$('mvid').onclick=()=>{
+  if(!meta||!isFinite(aud.duration))return;
+  $('mdur').value=(((+$('end').value)-(+$('start').value))/$('speed').value).toFixed(1);manual();
+};
 function geser_lagu(e){
   if(!isFinite(aud.duration))return;
   const awal=e.target.id==='mstart';let a=+$('mstart').value,b=+$('mend').value;
@@ -253,6 +287,7 @@ function baris(t){
     if(pvBtn===pb&&!pv.paused){pv.pause();pb.textContent='▶';return}
     pv.src=t.previewUrl;pv.play().catch(()=>{});pb.textContent='⏸';pvBtn=pb;
   };
+  if(t.fullUrl)t.previewUrl=t.fullUrl;
   const ub=document.createElement('button');ub.type='button';ub.textContent='Pakai';
   ub.onclick=()=>pakai(t,ub);
   r.append(im,d,pb,ub);return r;
@@ -261,12 +296,12 @@ async function pakai(t,btn){
   pv.pause();if(pvBtn)pvBtn.textContent='▶';
   btn.disabled=true;$('qmsg').textContent='Mengunduh cuplikan lagu…';
   try{
-    const r=await fetch(t.previewUrl);
+    const r=await fetch(t.fullUrl||t.previewUrl);
     if(!r.ok)throw new Error('http');
     const blob=await r.blob();
     $('music').value='';
     setLagu(new File([blob],'lagu.m4a',{type:blob.type||'audio/mp4'}));
-    $('qmsg').textContent=`Dipakai: ${t.trackName} – ${t.artistName} (cuplikan 30 detik, otomatis diulang sampai video selesai).`;
+    $('qmsg').textContent=`Dipakai: ${t.trackName} – ${t.artistName} (${t.fullUrl?'lagu penuh, atur mulai & durasi di bawah':'cuplikan 30 detik, otomatis diulang sampai video selesai'}).`;
   }catch(e){
     $('qmsg').textContent='Lagu ini tidak bisa diunduh dari browser (diblokir). Coba lagu lain, atau pilih file lagu sendiri di atas.';
   }finally{btn.disabled=false}
@@ -275,9 +310,18 @@ async function cari(){
   const q=$('q').value.trim();if(!q)return;
   $('cari').disabled=true;$('hasil').textContent='';$('qmsg').textContent='Mencari…';
   try{
-    const d=await jsonp('https://itunes.apple.com/search?media=music&entity=song&limit=15&country=ID&term='+encodeURIComponent(q));
-    const list=(d.results||[]).filter(x=>x.previewUrl);
-    $('qmsg').textContent=list.length?'Ketuk ▶ untuk dengar, lalu "Pakai". Yang tersedia hanya cuplikan 30 detik.':'Tidak ada hasil.';
+    let list;
+    if($('src').value==='full'){
+      const A='https://api.audius.co/v1/tracks/',app='&app_name=statuswa';
+      const r=await fetch(A+'search?limit=15&query='+encodeURIComponent(q)+app);
+      if(!r.ok)throw new Error('server lagu sibuk');
+      list=((await r.json()).data||[]).map(x=>({trackName:x.title,artistName:x.user&&x.user.name,
+        artworkUrl60:x.artwork&&(x.artwork['150x150']||x.artwork['480x480']),fullUrl:A+x.id+'/stream?'+app.slice(1)}));
+    }else{
+      const d=await jsonp('https://itunes.apple.com/search?media=music&entity=song&limit=15&country=ID&term='+encodeURIComponent(q));
+      list=(d.results||[]).filter(x=>x.previewUrl);
+    }
+    $('qmsg').textContent=list.length?'Ketuk ▶ untuk dengar, lalu "Pakai".'+($('src').value==='full'?'':' Sumber iTunes hanya cuplikan 30 detik.'):'Tidak ada hasil.';
     list.forEach(x=>$('hasil').appendChild(baris(x)));
   }catch(e){$('qmsg').textContent='Gagal mencari: '+(e.message||e)+'. Cek internet.'}
   finally{$('cari').disabled=false}
@@ -320,23 +364,35 @@ async function blobURL(url,type){
 }
 
 async function loadFF(){
-  say('Mengunduh mesin video (sekitar 30 MB)…');
   const js='text/javascript';
   const worker=await blobURL(LIB+'814.ffmpeg.js',js);
-  const coreURL=await blobURL(CORE+'ffmpeg-core.js',js);
-  const wasmURL=await blobURL(CORE+'ffmpeg-core.wasm','application/wasm');
-  const f=new FFmpegWASM.FFmpeg();
-  f.on('log',({message})=>{
-    const m=message.match(/time=(\d+):(\d+):([\d.]+)/);
-    if(!m||!meta)return;
-    const p=Math.min(1,(m[1]*3600+m[2]*60+ +m[3])/outDur);
-    $('bar').value=p;say(`${label} ${Math.round(p*100)}%`);
-  });
-  // worker dari CDN harus dijalankan lewat blob agar tidak ditolak browser
-  const Asli=window.Worker;
-  window.Worker=function(){return new Asli(worker)};
-  try{await f.load({coreURL,wasmURL})}finally{window.Worker=Asli}
-  return f;
+  const buat=async(multi)=>{
+    const C=multi?CORE_MT:CORE;
+    say(multi?'Mengunduh mesin video cepat (sekitar 30 MB)…':'Mengunduh mesin video (sekitar 30 MB)…');
+    const coreURL=await blobURL(C+'ffmpeg-core.js',js);
+    const wasmURL=await blobURL(C+'ffmpeg-core.wasm','application/wasm');
+    const workerURL=multi?await blobURL(C+'ffmpeg-core.worker.js',js):undefined;
+    const f=new FFmpegWASM.FFmpeg();
+    f.on('log',({message})=>{
+      const m=message.match(/time=(\d+):(\d+):([\d.]+)/);
+      if(!m||!meta)return;
+      const p=Math.min(1,(m[1]*3600+m[2]*60+ +m[3])/outDur);
+      $('bar').value=p;say(`${label} ${Math.round(p*100)}%`);
+    });
+    // worker dari CDN harus dijalankan lewat blob agar tidak ditolak browser
+    const Asli=window.Worker;
+    window.Worker=function(){return new Asli(worker)};
+    try{
+      await Promise.race([f.load(multi?{coreURL,wasmURL,workerURL}:{coreURL,wasmURL}),
+        new Promise((_,no)=>setTimeout(()=>no(new Error('mt timeout')),multi?45000:600000))]);
+    }catch(e){try{f.terminate()}catch(_){}throw e}
+    finally{window.Worker=Asli}
+    return f;
+  };
+  if(window.crossOriginIsolated&&typeof SharedArrayBuffer!=='undefined'){
+    try{const f=await buat(true);mt=true;return f}catch(e){mt=false}
+  }
+  return buat(false);
 }
 
 async function run(args){
@@ -345,11 +401,11 @@ async function run(args){
 
 $('go').onclick=async()=>{
   cut.pause();aud.pause();
-  const lock=['go','file','dest','res','preset','speed','smooth','start','end','music','mstart','mend','amode','denoise','q','cari'];lock.forEach(i=>$(i).disabled=true);
+  const lock=['go','file','dest','res','preset','speed','smooth','start','end','music','mstart','mend','amode','denoise','q','cari','src','mst','mdur','mvid'];lock.forEach(i=>$(i).disabled=true);
   $('prev').hidden=$('save').hidden=true;$('bar').hidden=false;$('bar').value=0;
   let wake;try{wake=await navigator.wakeLock.request('screen')}catch(e){}
   try{
-    if(!ff)ff=await loadFF();
+    if(!ff)ff=await siap();
     say('Membaca video…');
     await ff.writeFile('in',new Uint8Array(await file.arrayBuffer()));
     const dest=$('dest').value,D=DEST[dest],q=$('preset').value;
@@ -369,17 +425,21 @@ $('go').onclick=async()=>{
     tempo.push('atempo='+r);
     const dn=$('denoise').value;
     const noise=dn==='off'?'':`hqdn3d=${dn},`;
-    const skala=`scale=${W}:${H}:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv`;
+    const skala=(W===meta.w&&H===meta.h)
+      ?`scale=out_color_matrix=bt709:out_range=tv`
+      :`scale=${W}:${H}:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv`;
     const warna='setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv';
     // tanpa interpolasi: turunkan fps DULU supaya filter berikutnya memproses lebih sedikit frame (jauh lebih cepat)
     const vf=`setpts=PTS/${sp},`+(interp
       ?`${skala},${noise}format=yuv420p,minterpolate=fps=30:mi_mode=${mode},${warna}`
       :`fps=${D.fps||30},${skala},${noise}format=yuv420p,${warna}`);
+    let adaSuara=true;
+    if(lagu&&$('amode').value==='campur')adaSuara=(await ff.exec(['-y','-ss',String(a),'-t','0.2','-i','in','-map','0:a:0','-f','null','-']))===0;
     let br=Math.max(300,Math.floor(Math.min(D.vbr,(TARGET*8/outDur-128000)/1000))),crf=D.crf,data;
     for(let t=0;t<3;t++){
       const input=['-y','-ss',String(a),'-t',String(len),'-i','in'];
       const rate=['-maxrate',Math.round(br*1.25)+'k','-bufsize',br*2+'k'];
-      const x264=['-vf',vf,'-c:v','libx264','-preset',PRESET[q],'-profile:v','high','-g','60','-x264-params','aq-mode=3:deblock=1,1'];
+      const x264=['-vf',vf,'-c:v','libx264','-threads',String(mt?THR:1),'-preset',PRESET[q],'-profile:v','high','-g','60','-x264-params','aq-mode=3:deblock=1,1'];
       let base;
       if(q==='max'){
         base=[...x264,'-b:v',br+'k',...rate,'-passlogfile','log'];
@@ -394,13 +454,15 @@ $('go').onclick=async()=>{
       }
       const akhir=['-c:a','aac','-b:a','128k','-t',String(outDur),'-movflags','+faststart','out.mp4'];
       const mA=+$('mstart').value||0,mSeg=Math.max(0.1,(+$('mend').value||mA)-mA);
-      const musik=['-stream_loop','-1','-ss',String(mA),'-t',String(mSeg),'-i','music'];
-      const ganti=()=>run([...input,...musik,...base,'-map','0:v:0','-map','1:a:0',...akhir]);
+      const musik=['-i','music'];
+      const lf=`atrim=start=${mA}:end=${mA+mSeg},asetpts=N/SR/TB,aloop=loop=-1:size=2147483647`;
+      const ganti=()=>run([...input,...musik,...base,'-filter_complex',`[1:a]${lf}[a]`,'-map','0:v:0','-map','[a]',...akhir]);
       if(!lagu)await run([...input,...base,'-af',tempo.join(','),...akhir]);
       else if($('amode').value==='ganti')await ganti();
+      else if(!adaSuara)await ganti();
       else try{
         await run([...input,...musik,...base,'-filter_complex',
-          `[0:a]${tempo.join(',')}[s];[1:a]volume=0.6[m];[s][m]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[a]`,
+          `[0:a]${tempo.join(',')}[s];[1:a]${lf},volume=0.6[m];[s][m]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[a]`,
           '-map','0:v:0','-map','[a]',...akhir]);
       }catch(e){await ganti()} // video tanpa suara: pakai lagu saja
       data=await ff.readFile('out.mp4');
@@ -415,7 +477,7 @@ $('go').onclick=async()=>{
     say(`Selesai: ${W}×${H}, ${(data.length/1e6).toFixed(1)} MB. `+(D.tip||(dest==='web'?'Upload lewat WhatsApp Web.':'Upload lewat aplikasi WhatsApp. Kalau masih pecah, ulangi dengan pilihan "ekstra ringan".')));
   }catch(e){
     say('Gagal: '+(e.message||e));
-    if(ff){ff.terminate();ff=null}
+    if(ff){ff.terminate();ff=null;ffP=null}
   }finally{lock.forEach(i=>$(i).disabled=false);$('bar').hidden=true;if(wake)wake.release().catch(()=>{})}
 };
 })();
