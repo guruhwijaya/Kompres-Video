@@ -180,7 +180,8 @@ const LIB='https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd/';
 const CORE='https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd/';
 const CORE_MT='https://cdn.jsdelivr.net/npm/@ffmpeg/core-mt@0.12.6/dist/umd/';
 let mt=false;
-const THR=Math.max(2,Math.min(8,navigator.hardwareConcurrency||4));
+const THR=Math.max(2,Math.min(4,navigator.hardwareConcurrency||4));
+let mtBad=false,wdOK=true,lastProg=0;
 const dpr=window.devicePixelRatio||1;
 const sides=[Math.round(screen.width*dpr),Math.round(screen.height*dpr)].sort((a,b)=>a-b);
 $('scr').textContent=`Sesuai layar HP (${sides[0]}×${sides[1]})`;
@@ -278,7 +279,7 @@ const pv=new Audio();let pvBtn=null;
 pv.onended=()=>{if(pvBtn)pvBtn.textContent='▶'};
 function baris(t){
   const r=document.createElement('div');r.className='row';
-  const im=document.createElement('img');im.src=t.artworkUrl60||'';im.alt='';
+  const im=document.createElement('img');im.src=t.artworkUrl60||'';im.alt='';im.onerror=()=>{im.style.visibility='hidden'};
   const d=document.createElement('div'),n=document.createElement('b'),a=document.createElement('span');
   n.textContent=t.trackName;a.textContent=t.artistName;d.append(n,a);
   const pb=document.createElement('button');pb.type='button';pb.className='pv';pb.textContent='▶';pb.setAttribute('aria-label','Putar cuplikan');
@@ -376,6 +377,7 @@ async function loadFF(){
     f.on('log',({message})=>{
       const m=message.match(/time=(\d+):(\d+):([\d.]+)/);
       if(!m||!meta)return;
+      lastProg=Date.now();
       const p=Math.min(1,(m[1]*3600+m[2]*60+ +m[3])/outDur);
       $('bar').value=p;say(`${label} ${Math.round(p*100)}%`);
     });
@@ -389,21 +391,27 @@ async function loadFF(){
     finally{window.Worker=Asli}
     return f;
   };
-  if(window.crossOriginIsolated&&typeof SharedArrayBuffer!=='undefined'){
+  if(window.crossOriginIsolated&&!mtBad&&typeof SharedArrayBuffer!=='undefined'){
     try{const f=await buat(true);mt=true;return f}catch(e){mt=false}
   }
   return buat(false);
 }
 
 async function run(args){
-  if(await ff.exec(args)!==0)throw new Error('Proses encode gagal. Coba mutu "Cepat" atau HD 720.');
+  let w;
+  const jaga=new Promise((_,no)=>{
+    if(mt&&wdOK){lastProg=Date.now();w=setInterval(()=>{if(Date.now()-lastProg>45000)no(new Error('MT_STUCK'))},3000)}
+  });
+  try{
+    if(await Promise.race([ff.exec(args),jaga])!==0)throw new Error('Proses encode gagal. Coba mutu "Cepat" atau HD 720.');
+  }finally{clearInterval(w)}
 }
 
 $('go').onclick=async()=>{
   cut.pause();aud.pause();
   const lock=['go','file','dest','res','preset','speed','smooth','start','end','music','mstart','mend','amode','denoise','q','cari','src','mst','mdur','mvid'];lock.forEach(i=>$(i).disabled=true);
   $('prev').hidden=$('save').hidden=true;$('bar').hidden=false;$('bar').value=0;
-  let wake;try{wake=await navigator.wakeLock.request('screen')}catch(e){}
+  let wake,ulang=false;try{wake=await navigator.wakeLock.request('screen')}catch(e){}
   try{
     if(!ff)ff=await siap();
     say('Membaca video…');
@@ -418,7 +426,7 @@ $('go').onclick=async()=>{
     outDur=len/sp;
     const lagu=laguFile;
     if(lagu)await ff.writeFile('music',new Uint8Array(await lagu.arrayBuffer()));
-    const interp=sp<1&&mode!=='none';
+    const interp=sp<1&&mode!=='none';wdOK=!interp;
     const tempo=[];let r=sp;
     while(r>2){tempo.push('atempo=2');r/=2}
     while(r<0.5){tempo.push('atempo=0.5');r*=2}
@@ -476,9 +484,10 @@ $('go').onclick=async()=>{
     $('prev').hidden=$('save').hidden=false;
     say(`Selesai: ${W}×${H}, ${(data.length/1e6).toFixed(1)} MB. `+(D.tip||(dest==='web'?'Upload lewat WhatsApp Web.':'Upload lewat aplikasi WhatsApp. Kalau masih pecah, ulangi dengan pilihan "ekstra ringan".')));
   }catch(e){
-    say('Gagal: '+(e.message||e));
-    if(ff){ff.terminate();ff=null;ffP=null}
-  }finally{lock.forEach(i=>$(i).disabled=false);$('bar').hidden=true;if(wake)wake.release().catch(()=>{})}
+    if(ff){try{ff.terminate()}catch(_){}ff=null;ffP=null}
+    if(e&&e.message==='MT_STUCK'){mtBad=true;mt=false;ulang=true;say('Mesin cepat macet di HP ini, pindah ke mesin biasa…')}
+    else say('Gagal: '+(e.message||e));
+  }finally{lock.forEach(i=>$(i).disabled=false);if(ulang)setTimeout(()=>$('go').click(),400);$('bar').hidden=true;if(wake)wake.release().catch(()=>{})}
 };
 })();
 </script>
