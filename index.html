@@ -51,8 +51,11 @@ label input{margin-top:6px}
 <input id="file" type="file" accept="video/*">
 <p class="judul">🎯 Mau upload lewat mana?</p>
 <select id="dest" aria-label="Tujuan upload">
-<option value="app1" selected>Aplikasi WhatsApp HP (anti pecah)</option>
+<option value="wa" selected>Setara kompresi WA (±1,5 Mbps, 720p) - disarankan</option>
+<option value="cctv">Mode CCTV HD: file kecil, tidak pecah (disarankan)</option>
+<option value="app1">Aplikasi WhatsApp HP (anti pecah)</option>
 <option value="app2">Aplikasi WA HP, ekstra ringan (coba kalau masih pecah)</option>
+<option value="app3">Aplikasi WA HP, paling ringan (480p, tahan banting)</option>
 <option value="web">WhatsApp Web (maks. 9,5 MB, paling tajam)</option>
 </select>
 <p class="judul">📐 Resolusi</p>
@@ -117,7 +120,10 @@ const $=id=>document.getElementById(id);
 const DEST={
   web :{vbr:8000,target:9.2e6,max:9.8e6, cap:1080,crf:18},
   app1:{vbr:3000,target:14e6, max:15.5e6,cap:720, crf:20},
-  app2:{vbr:1800,target:14e6, max:15.5e6,cap:540, crf:21}
+  app2:{vbr:1800,target:14e6, max:15.5e6,cap:540, crf:21},
+  wa  :{vbr:1500,target:14e6, max:15.5e6,cap:720, crf:20, abr:true},
+  cctv:{vbr:1000,target:14e6, max:15.5e6,cap:720, crf:23, fps:20},
+  app3:{vbr:1300,target:14e6, max:15.5e6,cap:480, crf:22}
 };
 const PRESET={fast:'veryfast',good:'fast',max:'medium'};
 const LIB='https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd/';
@@ -273,12 +279,12 @@ $('go').onclick=async()=>{
     // tanpa interpolasi: turunkan fps DULU supaya filter berikutnya memproses lebih sedikit frame (jauh lebih cepat)
     const vf=`setpts=PTS/${sp},`+(interp
       ?`${skala},${noise}format=yuv420p,minterpolate=fps=30:mi_mode=${mode},${warna}`
-      :`fps=30,${skala},${noise}format=yuv420p,${warna}`);
+      :`fps=${D.fps||30},${skala},${noise}format=yuv420p,${warna}`);
     let br=Math.max(300,Math.floor(Math.min(D.vbr,(TARGET*8/outDur-128000)/1000))),crf=D.crf,data;
     for(let t=0;t<3;t++){
       const input=['-y','-ss',String(a),'-t',String(len),'-i','in'];
       const rate=['-maxrate',Math.round(br*1.25)+'k','-bufsize',br*2+'k'];
-      const x264=['-vf',vf,'-c:v','libx264','-preset',PRESET[q],'-profile:v','high','-g','60'];
+      const x264=['-vf',vf,'-c:v','libx264','-preset',PRESET[q],'-profile:v','high','-g','60','-x264-params','aq-mode=3:deblock=1,1'];
       let base;
       if(q==='max'){
         base=[...x264,'-b:v',br+'k',...rate,'-passlogfile','log'];
@@ -288,7 +294,7 @@ $('go').onclick=async()=>{
         base=[...base,'-pass','2'];
       }else{
         // 1 tahap: mutu konstan (CRF) dibatasi bitrate maksimal -> cepat dan ukuran terkontrol
-        base=[...x264,'-crf',String(crf),...rate];
+        base=D.abr?[...x264,'-b:v',br+'k',...rate]:[...x264,'-crf',String(crf),...rate];
         label='Memproses video';say(label);
       }
       const akhir=['-c:a','aac','-b:a','128k','-t',String(outDur),'-movflags','+faststart','out.mp4'];
